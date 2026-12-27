@@ -194,12 +194,22 @@ function Get-SpotlightState {
   $la = if ($st -match 'LastAttemptDate":"([^"]+)') { $Matches[1] } else { '' }
   $ss = ($st -match 'RetrieveIrisContentSuccess":true')
   $sd = if ($st -match 'RetrieveIrisContentSuccessDate":"([^"]+)') { $Matches[1] } else { '' }
-  $cache = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\IrisService\Cache'
-  $c820 = @(Get-ChildItem $cache -ErrorAction SilentlyContinue | Where-Object {
-            "$((Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).RequestUri)" -match 'placement=88000820' })
+  # IrisService can keep several cache entries for this placement, most of them stale. The one
+  # in use is named by SessionContextHash under Providers. If that lookup finds no entry, use
+  # the one that expires last.
+  $irisReg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\IrisService'
+  $c820 = @(Get-ChildItem "$irisReg\Cache" -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+            Where-Object { "$($_.RequestUri)" -match 'placement=88000820' } |
+            Sort-Object -Descending { try { [DateTime]::Parse($_.LastExpiration).ToUniversalTime() } catch { [DateTime]::MinValue } })
+  $active = @(Get-ChildItem "$irisReg\Providers\SessionContextHash\88000820" -ErrorAction SilentlyContinue | ForEach-Object {
+            $h = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).SessionContextHash
+            if ($h -is [long]) { $h = [BitConverter]::ToUInt64([BitConverter]::GetBytes($h), 0) }   # a REG_QWORD can read as signed
+            "$h" })
   $cExpiry=''; $cExpired=$false; $cHasImg=$false; $cStatus=''; $cUri=''; $cRefresh=''
   if ($c820.Count) {
-    $cv2 = Get-ItemProperty $c820[0].PSPath -ErrorAction SilentlyContinue
+    $cv2 = $c820 | Where-Object { $active -contains $_.PSChildName } | Select-Object -First 1
+    if (-not $cv2) { $cv2 = $c820[0] }
     $cStatus = $cv2.StatusCode; $cExpiry = $cv2.LastExpiration; $cUri = "$($cv2.RequestUri)"; $cRefresh = "$($cv2.RefreshTime)"
     if ($cExpiry) { try { $cExpired = ([DateTime]::Parse($cExpiry).ToUniversalTime() -lt [DateTime]::UtcNow) } catch {} }
     $cHasImg = ("$($cv2.RawJson)" -match 'landscapeImage|portraitImage|onecdn')
